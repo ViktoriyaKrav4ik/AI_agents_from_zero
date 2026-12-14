@@ -1,5 +1,7 @@
+import json
 import logging
 import sys
+from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
@@ -7,9 +9,31 @@ log = logging.getLogger(__name__)
 
 mcp = FastMCP("expense-tracker")
 
-# In-memory storage for the session
-EXPENSES: list[dict] = []
-_next_id = 1
+# Довготривала пам'ять — JSON-файл поруч із server.py
+_DB_PATH = Path(__file__).parent / "expenses.json"
+
+
+def _load() -> tuple[list[dict], int]:
+    if _DB_PATH.exists():
+        try:
+            data = json.loads(_DB_PATH.read_text(encoding="utf-8"))
+            expenses = data.get("expenses", [])
+            next_id = data.get("next_id", len(expenses) + 1)
+            log.info("Loaded %d expenses from %s", len(expenses), _DB_PATH)
+            return expenses, next_id
+        except (json.JSONDecodeError, KeyError) as e:
+            log.warning("Could not read %s (%s), starting fresh", _DB_PATH, e)
+    return [], 1
+
+
+def _save() -> None:
+    _DB_PATH.write_text(
+        json.dumps({"expenses": EXPENSES, "next_id": _next_id}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+EXPENSES, _next_id = _load()
 
 
 @mcp.tool()
@@ -34,6 +58,7 @@ def add_expense(amount: float, category: str, description: str = "") -> str:
     }
     EXPENSES.append(expense)
     _next_id += 1
+    _save()
     log.info("Added expense id=%d", expense["id"])
     return (
         f"Витрату записано (id {expense['id']}): "
@@ -84,6 +109,20 @@ def list_expenses() -> str:
         for e in EXPENSES
     ]
     return f"Усі витрати ({len(EXPENSES)} шт., разом {round(total, 2)} грн):\n" + "\n".join(lines)
+
+
+@mcp.tool()
+def clear_expenses() -> str:
+    """Очищає всі збережені витрати і скидає лічильник.
+    Використовуй лише якщо користувач явно просить видалити всі дані.
+    """
+    global EXPENSES, _next_id
+    count = len(EXPENSES)
+    EXPENSES = []
+    _next_id = 1
+    _save()
+    log.info("Cleared all expenses")
+    return f"Усі витрати видалено ({count} записів). Пам'ять очищена."
 
 
 @mcp.resource("expenses://all")
